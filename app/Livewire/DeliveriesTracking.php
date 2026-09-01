@@ -24,61 +24,56 @@ class DeliveriesTracking extends Component
 
     public function render()
     {
-        // Mock active drivers
-        $drivers = collect([
-            [
-                'id' => 1,
-                'name' => 'Ahmed Livreur',
-                'status' => 'En route',
-                'current_stop' => 'Superette El Amel (Alger)',
-                'last_seen' => 'Il y a 1 min',
-                'is_on_route' => true,
-                'lat' => 36.752887,
-                'lng' => 3.042048,
-                'progress' => 60, // percentage
-                'stops' => [
-                    ['name' => 'Grossiste Plus', 'status' => 'done'],
-                    ['name' => 'Superette El Amel', 'status' => 'current'],
-                    ['name' => 'Boutique Nassim', 'status' => 'pending'],
-                ]
-            ],
-            [
-                'id' => 2,
-                'name' => 'Salim Benali',
-                'status' => 'Déviation',
-                'current_stop' => 'Alimentation Générale (Blida)',
-                'last_seen' => 'Il y a 3 min',
-                'is_on_route' => false,
-                'lat' => 36.47004,
-                'lng' => 2.8277,
-                'progress' => 33,
-                'stops' => [
-                    ['name' => 'Mini-Market', 'status' => 'done'],
-                    ['name' => 'Alimentation Générale', 'status' => 'current'],
-                ]
-            ],
-            [
-                'id' => 3,
-                'name' => 'Omar Toumi',
-                'status' => 'En pause',
-                'current_stop' => 'Aucune',
-                'last_seen' => 'Il y a 15 min',
-                'is_on_route' => true,
-                'lat' => 36.7111,
-                'lng' => 3.1843,
-                'progress' => 100,
-                'stops' => []
-            ]
-        ]);
+        // Query active drivers (users with role LIVREUR)
+        $driversQuery = \App\Models\User::role('LIVREUR');
 
         if ($this->searchDriver) {
-            $drivers = $drivers->filter(function($driver) {
-                return stripos($driver['name'], $this->searchDriver) !== false;
-            });
+            $driversQuery->where('name', 'like', '%' . $this->searchDriver . '%');
         }
 
+        $drivers = $driversQuery->get()->map(function($driver) {
+            // Get today's orders for this driver to form stops
+            $orders = \App\Models\Order::with('client')
+                ->where('driver_id', $driver->id)
+                ->whereDate('scheduled_date', \Carbon\Carbon::today())
+                ->get();
+
+            $stops = $orders->map(function($order) {
+                $status = 'pending';
+                if ($order->status === 'Livrées') {
+                    $status = 'done';
+                } elseif ($order->status === 'En livraison') {
+                    $status = 'current';
+                }
+                return [
+                    'name' => $order->client->name,
+                    'status' => $status,
+                ];
+            })->toArray();
+
+            // Calculate last seen string
+            $lastSeenStr = 'En attente';
+            if ($driver->last_seen) {
+                $diff = $driver->last_seen->diffInMinutes();
+                $lastSeenStr = $diff == 0 ? "À l'instant" : "Il y a $diff min";
+            }
+
+            return [
+                'id' => $driver->id,
+                'name' => $driver->name,
+                'status' => $driver->driver_status ?? 'En pause',
+                'current_stop' => $driver->current_stop ?? 'Aucune',
+                'last_seen' => $lastSeenStr,
+                'is_on_route' => $driver->is_on_route,
+                'lat' => $driver->lat ?? 36.752887,
+                'lng' => $driver->lng ?? 3.042048,
+                'progress' => $driver->progress,
+                'stops' => $stops,
+            ];
+        });
+
         return view('livewire.deliveries-tracking', [
-            'drivers' => $drivers,
+            'drivers' => collect($drivers),
             'googleMapsKey' => env('GOOGLE_MAPS_API_KEY', 'PLACEHOLDER_KEY')
         ])->layout('layouts.app');
     }

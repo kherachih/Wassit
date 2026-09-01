@@ -17,8 +17,29 @@ return new class extends Migration
             $table->string('email')->unique();
             $table->timestamp('email_verified_at')->nullable();
             $table->string('password');
+            $table->string('phone')->nullable();
+            $table->string('wilaya')->nullable();
+            $table->boolean('is_active')->default(true);
+            
+            // Relationships for team hierarchy
+            $table->unsignedBigInteger('client_id')->nullable();
+            $table->unsignedBigInteger('preseller_id')->nullable();
+            $table->unsignedBigInteger('supervisor_id')->nullable();
+            
+            // Live Driver/Livreur Tracking fields
+            $table->string('driver_status')->nullable(); // En route, Déviation, En pause
+            $table->double('lat')->nullable();
+            $table->double('lng')->nullable();
+            $table->string('current_stop')->nullable();
+            $table->timestamp('last_seen')->nullable();
+            $table->boolean('is_on_route')->default(true);
+            $table->integer('progress')->default(0);
+            
             $table->rememberToken();
             $table->timestamps();
+
+            $table->foreign('preseller_id')->references('id')->on('users')->onDelete('set null');
+            $table->foreign('supervisor_id')->references('id')->on('users')->onDelete('set null');
         });
 
         Schema::create('password_reset_tokens', function (Blueprint $table) {

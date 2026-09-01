@@ -41,19 +41,21 @@ class UsersManagement extends Component
     public function editUser($id)
     {
         $this->resetValidation();
-        $users = collect($this->getMockUsers());
-        $u = $users->firstWhere('id', $id);
+        $u = \App\Models\User::find($id);
+        if (!$u) return;
+
+        $roleName = $u->roles->first() ? $u->roles->first()->name : '';
 
         $this->userForm = [
-            'name' => $u['name'],
-            'email' => $u['email'],
-            'phone' => $u['phone'],
+            'name' => $u->name,
+            'email' => $u->email,
+            'phone' => $u->phone,
             'password' => '', // Empty for edit
-            'role' => $u['role'],
-            'wilaya' => $u['wilaya'],
-            'is_active' => $u['is_active'],
-            'preseller_id' => '',
-            'supervisor_id' => '',
+            'role' => $roleName,
+            'wilaya' => $u->wilaya,
+            'is_active' => $u->is_active,
+            'preseller_id' => $u->preseller_id,
+            'supervisor_id' => $u->supervisor_id,
         ];
 
         $this->isEditing = true;
@@ -76,8 +78,30 @@ class UsersManagement extends Component
 
         $this->validate($rules);
 
-        // Logic to save user to DB, assign Spatie Role, hash password, etc.
-        // if ($this->isEditing) { User::where('id', $this->editingUserId)->update(...); }
+        $data = [
+            'name' => $this->userForm['name'],
+            'email' => $this->userForm['email'],
+            'phone' => $this->userForm['phone'],
+            'wilaya' => $this->userForm['wilaya'] ?? null,
+            'is_active' => $this->userForm['is_active'],
+            'preseller_id' => $this->userForm['preseller_id'] ?: null,
+            'supervisor_id' => $this->userForm['supervisor_id'] ?: null,
+        ];
+
+        if (!empty($this->userForm['password'])) {
+            $data['password'] = bcrypt($this->userForm['password']);
+        }
+
+        if ($this->isEditing) {
+            $user = \App\Models\User::find($this->editingUserId);
+            if ($user) {
+                $user->update($data);
+                $user->syncRoles([$this->userForm['role']]);
+            }
+        } else {
+            $user = \App\Models\User::create($data);
+            $user->assignRole($this->userForm['role']);
+        }
 
         session()->flash('message', $this->isEditing ? 'Utilisateur mis à jour avec succès.' : 'Utilisateur créé avec succès.');
         $this->showUserModal = false;
@@ -85,42 +109,55 @@ class UsersManagement extends Component
 
     public function toggleActive($id, $currentStatus)
     {
-        // User::where('id', $id)->update(['is_active' => !$currentStatus]);
+        \App\Models\User::where('id', $id)->update(['is_active' => !$currentStatus]);
         session()->flash('message', 'Statut de l\'utilisateur modifié.');
-    }
-
-    private function getMockUsers()
-    {
-        return [
-            ['id' => 1, 'name' => 'Hafid Admin', 'email' => 'admin@wassit.dz', 'phone' => '0555000000', 'role' => 'Admin', 'wilaya' => 'Alger', 'is_active' => true],
-            ['id' => 2, 'name' => 'Sara Comptable', 'email' => 'sara@wassit.dz', 'phone' => '0555111111', 'role' => 'Comptable', 'wilaya' => 'Alger', 'is_active' => true],
-            ['id' => 3, 'name' => 'Amine Superviseur', 'email' => 'amine@wassit.dz', 'phone' => '0555222222', 'role' => 'Superviseur', 'wilaya' => 'Oran', 'is_active' => true],
-            ['id' => 4, 'name' => 'Karim Benali', 'email' => 'karim@wassit.dz', 'phone' => '0555333333', 'role' => 'Prévendeur', 'wilaya' => 'Alger', 'is_active' => true],
-            ['id' => 5, 'name' => 'Ahmed Livreur', 'email' => 'ahmed@wassit.dz', 'phone' => '0555444444', 'role' => 'Livreur', 'wilaya' => 'Alger', 'is_active' => false],
-        ];
     }
 
     public function render()
     {
-        $users = collect($this->getMockUsers());
+        $query = \App\Models\User::with('roles');
 
         if ($this->search) {
-            $users = $users->filter(function($u) {
-                return stripos($u['name'], $this->search) !== false || stripos($u['email'], $this->search) !== false;
+            $searchTerm = '%' . $this->search . '%';
+            $query->where(function($q) use ($searchTerm) {
+                $q->where('name', 'like', $searchTerm)
+                  ->orWhere('email', 'like', $searchTerm);
             });
         }
+        
         if ($this->filterRole) {
-            $users = $users->where('role', $this->filterRole);
+            $query->role($this->filterRole);
         }
+        
         if ($this->filterStatus !== '') {
             $isActive = $this->filterStatus == '1';
-            $users = $users->where('is_active', $isActive);
+            $query->where('is_active', $isActive);
         }
 
+        $users = $query->get()->map(function($u) {
+            return [
+                'id' => $u->id,
+                'name' => $u->name,
+                'email' => $u->email,
+                'phone' => $u->phone,
+                'role' => $u->roles->first()->name ?? 'N/A',
+                'wilaya' => $u->wilaya ?? 'N/A',
+                'is_active' => $u->is_active,
+            ];
+        });
+
+        $supervisors = \App\Models\User::role('SUPERVISEUR')->get()->map(function($u) {
+            return ['id' => $u->id, 'name' => $u->name];
+        });
+        
+        $presellers = \App\Models\User::role('PREVENDEUR')->get()->map(function($u) {
+            return ['id' => $u->id, 'name' => $u->name];
+        });
+
         return view('livewire.users-management', [
-            'users' => $users,
-            'supervisors' => collect($this->getMockUsers())->where('role', 'Superviseur'),
-            'presellers' => collect($this->getMockUsers())->where('role', 'Prévendeur'),
+            'users' => collect($users),
+            'supervisors' => $supervisors,
+            'presellers' => $presellers,
         ])->layout('layouts.app');
     }
 }

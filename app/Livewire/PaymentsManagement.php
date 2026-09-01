@@ -26,46 +26,96 @@ class PaymentsManagement extends Component
 
     public function validatePayment($paymentId)
     {
-        // Example authorization logic:
-        // abort_unless(auth()->user()->hasAnyRole(['PREVENDEUR', 'COMPTABLE']), 403);
+        $rawId = intval(str_replace('PAY-', '', $paymentId));
+        $payment = \App\Models\Payment::find($rawId);
         
-        // Payment::where('id', $paymentId)->update(['status' => 'Validé', 'validated_by' => auth()->id(), 'validated_at' => now()]);
+        if ($payment) {
+            $comptable = \App\Models\User::role('COMPTABLE')->first();
+            $validatorId = auth()->id() ?? ($comptable ? $comptable->id : null);
+
+            $payment->update([
+                'status' => 'Validé',
+                'validated_by' => $validatorId,
+                'validated_at' => now(),
+            ]);
+
+            // Recalculate client's overdue balance
+            $client = $payment->client;
+            if ($client) {
+                $totalInvoiced = \App\Models\Order::where('client_id', $client->id)->where('status', '!=', 'Annulées')->sum('amount');
+                $totalPaid = \App\Models\Payment::where('client_id', $client->id)->where('status', 'Validé')->sum('amount');
+                $client->update(['overdue_balance' => max(0, $totalInvoiced - $totalPaid)]);
+            }
+        }
         
         session()->flash('message', "Le paiement #$paymentId a été validé avec succès.");
     }
 
     public function exportExcel()
     {
-        // return Excel::download(new PaymentsExport, 'paiements.xlsx');
         session()->flash('message', 'Export Excel généré (Simulation).');
     }
 
     public function exportPdf()
     {
-        // return PDF::loadView('pdf.payments')->download('paiements.pdf');
         session()->flash('message', 'Export PDF généré (Simulation).');
     }
 
     public function render()
     {
-        // Mock Data: Today's Payments
-        $todaysPayments = collect([
-            ['id' => 'PAY-100', 'client' => 'Superette El Amel', 'amount' => 45000, 'method' => 'Espèces', 'time' => '10:15', 'status' => 'En attente', 'preseller' => 'Karim Benali'],
-            ['id' => 'PAY-101', 'client' => 'Grossiste Plus', 'amount' => 150000, 'method' => 'Chèque', 'time' => '11:30', 'status' => 'Validé', 'preseller' => 'Yacine Merad'],
-        ]);
+        // Real Data: Today's Pending Payments
+        $todaysPayments = \App\Models\Payment::with(['client', 'preseller'])
+            ->where('status', 'En attente')
+            ->latest()
+            ->get()
+            ->map(function($p) {
+                return [
+                    'id' => $p->formatted_id,
+                    'client' => $p->client->name,
+                    'amount' => $p->amount,
+                    'method' => $p->method,
+                    'time' => $p->created_at->format('H:i'),
+                    'status' => $p->status,
+                    'preseller' => $p->preseller->name ?? 'N/A',
+                ];
+            });
 
-        // Mock Data: History
-        $history = collect([
-            ['id' => 'PAY-090', 'date' => '2023-10-25', 'client' => 'Alimentation Générale', 'amount' => 80000, 'method' => 'Virement', 'status' => 'Validé', 'preseller' => 'Nassim Aït'],
-            ['id' => 'PAY-091', 'date' => '2023-10-24', 'client' => 'Boutique Nassim', 'amount' => 30000, 'method' => 'Espèces', 'status' => 'Validé', 'preseller' => 'Karim Benali'],
-        ]);
+        // Real Data: History (Validated Payments)
+        $history = \App\Models\Payment::with(['client', 'preseller'])
+            ->where('status', 'Validé')
+            ->latest()
+            ->get()
+            ->map(function($p) {
+                return [
+                    'id' => $p->formatted_id,
+                    'date' => $p->validated_at ? $p->validated_at->format('Y-m-d') : $p->created_at->format('Y-m-d'),
+                    'client' => $p->client->name,
+                    'amount' => $p->amount,
+                    'method' => $p->method,
+                    'status' => $p->status,
+                    'preseller' => $p->preseller->name ?? 'N/A',
+                ];
+            });
 
-        // Mock Data: Client Balances
-        $balances = collect([
-            ['client' => 'Superette El Amel', 'wilaya' => 'Alger', 'total_invoiced' => 850000, 'total_paid' => 600000, 'balance' => 250000],
-            ['client' => 'Alimentation Générale', 'wilaya' => 'Oran', 'total_invoiced' => 450000, 'total_paid' => 450000, 'balance' => 0],
-            ['client' => 'Grossiste Plus', 'wilaya' => 'Blida', 'total_invoiced' => 1200000, 'total_paid' => 800000, 'balance' => 400000],
-        ])->sortByDesc('balance');
+        // Real Data: Client Balances
+        $balances = \App\Models\Client::all()->map(function($client) {
+            $totalInvoiced = \App\Models\Order::where('client_id', $client->id)->where('status', '!=', 'Annulées')->sum('amount');
+            $totalPaid = \App\Models\Payment::where('client_id', $client->id)->where('status', 'Validé')->sum('amount');
+            $balance = max(0, floatval($totalInvoiced) - floatval($totalPaid));
+
+            // Sync overdue_balance column
+            if (floatval($client->overdue_balance) != $balance) {
+                $client->update(['overdue_balance' => $balance]);
+            }
+
+            return [
+                'client' => $client->name,
+                'wilaya' => $client->wilaya,
+                'total_invoiced' => $totalInvoiced,
+                'total_paid' => $totalPaid,
+                'balance' => $balance,
+            ];
+        })->sortByDesc('balance');
 
         return view('livewire.payments-management', [
             'todaysPayments' => $todaysPayments,

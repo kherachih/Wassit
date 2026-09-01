@@ -191,7 +191,7 @@
         var options = {
             series: [{
                 name: 'CA Réalisé (DA)',
-                data: [12000000, 13500000, 11000000, 14200000, 15000000, 15400000]
+                data: @json($chartData)
             }],
             chart: {
                 type: 'area',
@@ -207,7 +207,7 @@
             dataLabels: { enabled: false },
             stroke: { curve: 'smooth', width: 2 },
             xaxis: {
-                categories: ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin'],
+                categories: @json($chartCategories),
                 axisBorder: { show: false },
                 axisTicks: { show: false }
             },

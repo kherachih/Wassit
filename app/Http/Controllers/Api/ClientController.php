@@ -8,16 +8,35 @@ use App\Models\Client;
 
 class ClientController extends Controller
 {
-    public function index(Request $request)
+    public function storeByDriver(Request $request)
     {
-        // For a preseller: list his clients
-        $presellerId = $request->user()->id;
-        
-        $clients = Client::where('preseller_id', $presellerId)->get();
+        $request->validate([
+            'name' => 'required|string|max:255',
+            'phone' => 'required|string|max:20',
+            'address' => 'required|string',
+            'wilaya' => 'required|string',
+            'commune' => 'nullable|string',
+            'rc_number' => 'nullable|string',
+        ]);
+
+        $driver = $request->user();
+
+        $client = Client::create([
+            'name' => $request->name,
+            'phone' => $request->phone,
+            'address' => $request->address,
+            'wilaya' => $request->wilaya,
+            'commune' => $request->commune ?? $driver->assigned_communes[0] ?? 'Centre',
+            'rc_number' => $request->rc_number ?? 'NON_IMMATRICULÉ',
+            'overdue_balance' => 0.00,
+            'tier' => 'Bronze',
+            'dedicated_driver_id' => $driver->id,
+        ]);
 
         return response()->json([
             'success' => true,
-            'data' => $clients
-        ]);
+            'message' => 'Client enregistré sur le terrain avec succès.',
+            'data' => $client
+        ], 201);
     }
 }

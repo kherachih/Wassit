@@ -55,20 +55,40 @@ class OrdersManagement extends Component
 
     public function openDetailModal($orderId)
     {
-        $orders = collect($this->getMockOrders());
-        $this->selectedOrder = $orders->firstWhere('id', $orderId);
-        
-        // Mocking order items
-        $this->selectedOrder['items'] = [
-            ['product_name' => 'Boisson Gazeuse 1L', 'quantity' => 50, 'unit_price' => 120, 'total' => 6000],
-            ['product_name' => 'Jus d\'Orange 2L', 'quantity' => 30, 'unit_price' => 200, 'total' => 6000],
+        $order = \App\Models\Order::with(['client', 'preseller', 'items.product'])->find($orderId);
+        if (!$order) return;
+
+        $items = $order->items->map(function($item) {
+            return [
+                'product_name' => $item->product->name,
+                'quantity' => $item->quantity,
+                'unit_price' => $item->unit_price,
+                'total' => $item->total,
+            ];
+        })->toArray();
+
+        $timeline = [
+            ['status' => 'Créée', 'date' => $order->created_at->format('Y-m-d H:i'), 'by' => $order->preseller->name ?? 'Prévendeur'],
         ];
-        
-        // Mocking timeline
-        $this->selectedOrder['timeline'] = [
-            ['status' => 'Créée', 'date' => '2023-10-25 09:00', 'by' => 'Karim Benali'],
-            ['status' => 'Confirmée', 'date' => '2023-10-25 10:30', 'by' => 'Admin'],
-            ['status' => 'En livraison', 'date' => '2023-10-26 08:15', 'by' => 'Livreur Ahmed'],
+        if (in_array($order->status, ['Confirmées', 'En livraison', 'Livrées'])) {
+            $timeline[] = ['status' => 'Confirmée', 'date' => $order->updated_at->format('Y-m-d H:i'), 'by' => 'Système'];
+        }
+        if (in_array($order->status, ['En livraison', 'Livrées'])) {
+            $timeline[] = ['status' => 'En livraison', 'date' => $order->updated_at->format('Y-m-d H:i'), 'by' => $order->driver->name ?? 'Livreur'];
+        }
+        if ($order->status == 'Livrées') {
+            $timeline[] = ['status' => 'Livrée', 'date' => $order->updated_at->format('Y-m-d H:i'), 'by' => $order->driver->name ?? 'Livreur'];
+        }
+
+        $this->selectedOrder = [
+            'id' => $order->formatted_id,
+            'client' => $order->client->name,
+            'wilaya' => $order->client->wilaya,
+            'preseller' => $order->preseller->name ?? 'N/A',
+            'amount' => $order->amount,
+            'status' => $order->status,
+            'items' => $items,
+            'timeline' => $timeline,
         ];
 
         $this->showDetailModal = true;
@@ -106,14 +126,47 @@ class OrdersManagement extends Component
     public function saveNewOrder()
     {
         $this->validate([
-            'newOrder.client_id' => 'required',
+            'newOrder.client_id' => 'required|exists:clients,id',
             'newOrder.scheduled_date' => 'required|date',
-            'newOrder.items.*.product_id' => 'required',
+            'newOrder.items.*.product_id' => 'required|exists:products,id',
             'newOrder.items.*.quantity' => 'required|numeric|min:1',
         ]);
 
-        // Logic to save order...
-        // Order::create(...)
+        \Illuminate\Support\Facades\DB::transaction(function() {
+            // Find appropriate preseller (default to auth user, or first preseller in database if none)
+            $presellerId = auth()->id();
+            if (!auth()->user() || !auth()->user()->hasRole('PREVENDEUR')) {
+                $p = \App\Models\User::role('PREVENDEUR')->first();
+                $presellerId = $p ? $p->id : 1;
+            }
+
+            $order = \App\Models\Order::create([
+                'client_id' => $this->newOrder['client_id'],
+                'preseller_id' => $presellerId,
+                'driver_id' => null,
+                'status' => 'En attente',
+                'notes' => $this->newOrder['notes'] ?? '',
+                'scheduled_date' => $this->newOrder['scheduled_date'],
+                'amount' => 0.00,
+            ]);
+
+            $total = 0;
+            foreach ($this->newOrder['items'] as $item) {
+                $p = \App\Models\Product::find($item['product_id']);
+                if ($p) {
+                    $itemTotal = floatval($p->price) * intval($item['quantity']);
+                    $total += $itemTotal;
+                    \App\Models\OrderItem::create([
+                        'order_id' => $order->id,
+                        'product_id' => $p->id,
+                        'quantity' => intval($item['quantity']),
+                        'unit_price' => $p->price,
+                        'total' => $itemTotal
+                    ]);
+                }
+            }
+            $order->update(['amount' => $total]);
+        });
         
         $this->closeCreateModal();
         session()->flash('message', 'Commande créée avec succès.');
@@ -124,10 +177,6 @@ class OrdersManagement extends Component
         if (empty($this->selectedOrders)) {
             return;
         }
-        
-        // Example DomPDF generation logic:
-        // $pdf = PDF::loadView('pdf.bon_commande', ['orders' => $this->selectedOrders]);
-        // return response()->streamDownload(fn () => print($pdf->output()), 'bons_commande.pdf');
 
         session()->flash('message', 'PDFs exportés avec succès. (Simulation)');
         $this->selectedOrders = [];
@@ -137,7 +186,10 @@ class OrdersManagement extends Component
     public function bulkConfirm()
     {
         if (empty($this->selectedOrders)) return;
-        // Order::whereIn('id', $this->selectedOrders)->update(['status' => 'Confirmées']);
+        
+        $rawIds = collect($this->selectedOrders)->map(fn($id) => intval(str_replace('ORD-', '', $id)))->toArray();
+        \App\Models\Order::whereIn('id', $rawIds)->update(['status' => 'Confirmées']);
+        
         session()->flash('message', count($this->selectedOrders) . ' commandes confirmées.');
         $this->selectedOrders = [];
         $this->selectAll = false;
@@ -146,7 +198,10 @@ class OrdersManagement extends Component
     public function bulkCancel()
     {
         if (empty($this->selectedOrders)) return;
-        // Order::whereIn('id', $this->selectedOrders)->update(['status' => 'Annulées']);
+
+        $rawIds = collect($this->selectedOrders)->map(fn($id) => intval(str_replace('ORD-', '', $id)))->toArray();
+        \App\Models\Order::whereIn('id', $rawIds)->update(['status' => 'Annulées']);
+
         session()->flash('message', count($this->selectedOrders) . ' commandes annulées.');
         $this->selectedOrders = [];
         $this->selectAll = false;
@@ -164,31 +219,57 @@ class OrdersManagement extends Component
 
     public function render()
     {
-        $orders = collect($this->getMockOrders());
+        $query = \App\Models\Order::with(['client', 'preseller']);
 
-        // Apply filters in memory for mock
         if ($this->search) {
-            $orders = $orders->filter(function($order) {
-                return stripos($order['id'], $this->search) !== false || stripos($order['client'], $this->search) !== false;
+            $searchTerm = '%' . $this->search . '%';
+            $numericSearch = intval(str_replace('ORD-', '', $this->search));
+            $query->where(function($q) use ($searchTerm, $numericSearch) {
+                $q->where('id', $numericSearch)
+                  ->orWhereHas('client', function($cq) use ($searchTerm) {
+                      $cq->where('name', 'like', $searchTerm);
+                  });
             });
         }
+        
         if ($this->filterStatus) {
-            $orders = $orders->where('status', $this->filterStatus);
+            $query->where('status', $this->filterStatus);
         }
+
         if ($this->filterWilaya) {
-            $orders = $orders->where('wilaya', $this->filterWilaya);
+            $query->whereHas('client', function($cq) {
+                $cq->where('wilaya', $this->filterWilaya);
+            });
         }
+
+        $orders = $query->latest()->get()->map(function($order) {
+            return [
+                'id' => $order->formatted_id,
+                'date' => $order->scheduled_date->format('Y-m-d'),
+                'client' => $order->client->name,
+                'wilaya' => $order->client->wilaya,
+                'preseller' => $order->preseller->name ?? 'N/A',
+                'amount' => $order->amount,
+                'status' => $order->status
+            ];
+        });
+
+        if ($this->selectAll) {
+            $this->selectedOrders = $orders->pluck('id')->map(fn($id) => (string)$id)->toArray();
+        }
+
+        $clients = \App\Models\Client::all()->map(function($c) {
+            return ['id' => $c->id, 'name' => $c->name];
+        })->toArray();
+
+        $products = \App\Models\Product::where('is_active', true)->get()->map(function($p) {
+            return ['id' => $p->id, 'name' => $p->name, 'price' => $p->price];
+        })->toArray();
 
         return view('livewire.orders-management', [
             'orders' => $orders,
-            'clients' => [
-                ['id' => 1, 'name' => 'Superette El Amel'],
-                ['id' => 2, 'name' => 'Grossiste Plus']
-            ],
-            'products' => [
-                ['id' => 1, 'name' => 'Boisson Gazeuse 1L', 'price' => 120],
-                ['id' => 2, 'name' => 'Jus d\'Orange 2L', 'price' => 200]
-            ],
+            'clients' => $clients,
+            'products' => $products,
         ])->layout('layouts.app');
     }
 }
